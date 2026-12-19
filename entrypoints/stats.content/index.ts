@@ -2,32 +2,18 @@ import { createApp } from 'vue';
 import { createShadowRootUi } from 'wxt/utils/content-script-ui/shadow-root';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import App from './App.vue';
-
-// 优先匹配新版 OpenAI Analytics 标签页卡片容器，同时兼容回退选择器与旧版路径
-const ANALYTICS_ANCHOR_SELECTOR = 'div[class*="gap-[22px]"], div:not([hidden]) > div.flex.flex-col > div.flex.w-full.flex-col, div.pb-8:nth-child(2)';
-
-/**
- * 官方统计页面路径：新版设置页与旧版 Codex 路径。
- * ChatGPT 是 SPA，路由切换不会重新注入内容脚本，因此必须在运行时按路径判定，
- * 不能依赖 `matches` 完成页面过滤。
- */
-const ANALYTICS_PAGE_PATHS = ['/settings/usage', '/codex/cloud/settings/analytics'];
-
-function isAnalyticsPage(pathname: string): boolean {
-  const path = pathname.replace(/\/+$/, '');
-  return ANALYTICS_PAGE_PATHS.includes(path);
-}
+import { findAnalyticsAnchor, isAnalyticsUrl } from './mount-target';
 
 export default defineContentScript({
   // 必须匹配所有 ChatGPT 页面：SPA 站内跳转不会重新注入内容脚本。
-  // 页面过滤由 main() 中的 isAnalyticsPage() 在运行时完成，不再重复声明精确路径。
+  // 页面过滤由 main() 中的 isAnalyticsUrl() 在运行时完成。
   matches: ['https://chatgpt.com/*'],
   cssInjectionMode: 'ui',
   async main(ctx) {
     const ui = await createShadowRootUi(ctx, {
       name: 'chatgpt-analytics',
       position: 'inline',
-      anchor: ANALYTICS_ANCHOR_SELECTOR,
+      anchor: () => findAnalyticsAnchor(),
       append: 'last',
       isolateEvents: true,
       onMount: (uiContainer, _shadow, shadowHost) => {
@@ -39,7 +25,7 @@ export default defineContentScript({
         uiContainer.append(mount);
 
         // 官方页面异步重新渲染时，保证增强卡片始终插入在容器末尾
-        const container = shadowHost.parentElement ?? document.querySelector(ANALYTICS_ANCHOR_SELECTOR);
+        const container = shadowHost.parentElement;
         const observer = new MutationObserver(() => {
           if (container?.isConnected && container.lastElementChild !== shadowHost) {
             container.append(shadowHost);
@@ -58,38 +44,114 @@ export default defineContentScript({
       },
     });
 
-    /**
-     * 同步面板的挂载状态：
-     * - 非统计页（例如普通聊天页）一律不挂载；聊天页也存在满足选择器的通用布局容器，
-     *   只看锚点会把面板挂到聊天界面底部。
-     * - 统计页等待官方卡片容器渲染完成后再挂载。
-     * - 官方卡片容器被整体替换时重新挂载；仅子节点重排时交给 onMount 里的容器观察器处理。
-     *
-     * `wxt:locationchange` 在 URL 提交前触发，此时 location 仍是旧地址，因此由调用方传入目标路径。
-     */
-    function syncPanel(pathname = window.location.pathname) {
-      const onAnalyticsPage = isAnalyticsPage(pathname);
+    let observingPage = false;
+    let pendingAnalyticsHref: string | null = null;
+    let pendingTimer: number | undefined;
+    let syncTimer: number | undefined;
 
-      if (ui.mounted && (!onAnalyticsPage || !ui.mounted.container?.isConnected)) {
+    function isContainerUsable(container: Element | null | undefined): boolean {
+      if (!container?.isConnected) return false;
+      const rect = container.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    }
+
+    // 只在候选统计页启用全页渲染监听，避免聊天页流式输出时的无效回调。
+    const pageObserver = new MutationObserver(() => syncPanel());
+    function setPageObserver(active: boolean) {
+      if (active === observingPage) return;
+      observingPage = active;
+      if (active) {
+        pageObserver.observe(document.documentElement, { childList: true, subtree: true });
+      } else {
+        pageObserver.disconnect();
+      }
+    }
+
+    function clearPendingNavigation() {
+      pendingAnalyticsHref = null;
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer);
+        pendingTimer = undefined;
+      }
+    }
+
+    function teardownPanel() {
+      clearPendingNavigation();
+      setPageObserver(false);
+      if (ui.mounted) ui.remove();
+    }
+
+    function syncPanel() {
+      const url = new URL(window.location.href);
+      if (!isAnalyticsUrl(url)) {
+        // 进入统计页的导航尚未提交时继续等待，不要提前关闭页面监听。
+        if (pendingAnalyticsHref !== null) {
+          setPageObserver(true);
+          return;
+        }
+        teardownPanel();
+        return;
+      }
+
+      clearPendingNavigation();
+
+      if (ui.mounted) {
+        if (isContainerUsable(ui.mounted.container)) return;
         ui.remove();
       }
 
-      if (ui.mounted || !onAnalyticsPage) return;
-      if (!document.querySelector(ANALYTICS_ANCHOR_SELECTOR)) return;
-
+      setPageObserver(true);
+      if (!findAnalyticsAnchor()) return;
       ui.mount();
     }
 
-    // SPA 路由切换不会重新注入脚本。离开统计页立即卸载；进入统计页时 URL 尚未提交，
-    // 交给官方页面渲染后的 DOM 变更挂载，避免把面板挂到上一个页面的布局容器里。
+    function scheduleSync() {
+      if (syncTimer !== undefined) return;
+      syncTimer = window.setTimeout(() => {
+        syncTimer = undefined;
+        syncPanel();
+      }, 0);
+    }
+
+    /**
+     * `wxt:locationchange` 在 URL 提交前触发，此时 location 仍是旧地址。
+     * 等待目标 URL 真正提交后再同步，避免把面板挂到上一个页面的 DOM 上。
+     */
+    function waitForUrlCommit(expectedHref: string) {
+      clearPendingNavigation();
+      pendingAnalyticsHref = expectedHref;
+      setPageObserver(true);
+      const startedAt = Date.now();
+      const check = () => {
+        if (pendingAnalyticsHref !== expectedHref) return;
+        if (window.location.href === expectedHref || Date.now() - startedAt > 2000) {
+          clearPendingNavigation();
+          syncPanel();
+          return;
+        }
+        pendingTimer = window.setTimeout(check, 16);
+      };
+      pendingTimer = window.setTimeout(check, 0);
+    }
+
     ctx.addEventListener(window, 'wxt:locationchange', (event) => {
-      if (!isAnalyticsPage(event.newUrl.pathname)) syncPanel(event.newUrl.pathname);
+      if (!isAnalyticsUrl(event.newUrl)) {
+        teardownPanel();
+        return;
+      }
+      if (window.location.href === event.newUrl.href) {
+        setPageObserver(true);
+        scheduleSync();
+      } else {
+        waitForUrlCommit(event.newUrl.href);
+      }
     });
 
-    // 统计页的卡片容器由官方页面异步渲染；容器被替换时也需要重新挂载。
-    const renderObserver = new MutationObserver(() => syncPanel());
-    renderObserver.observe(document.documentElement, { childList: true, subtree: true });
-    ctx.onInvalidated(() => renderObserver.disconnect());
+    ctx.onInvalidated(() => {
+      clearPendingNavigation();
+      if (syncTimer !== undefined) clearTimeout(syncTimer);
+      setPageObserver(false);
+    });
 
     syncPanel();
   },
