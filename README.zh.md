@@ -39,6 +39,8 @@
 - 聚合周期跟随官方 Analytics 页面：**按天 / 按周 / 按月**
 - 汇总统计卡片：用户活动日数、轮次数、线程活动数、积分、Token 总量和统计区间
 - 增强面板可折叠，并在官方页面收到新数据后自动更新
+- 支持将当前统计明细导出为 CSV 文件
+- 仅在官方用量分析页（`?tab=analytics`）挂载，避免出现在首页或其他设置页
 - 支持深色和浅色主题
 - 使用标准 WebExtension i18n，提供 English 和简体中文语言包；浏览器扩展语言会决定界面和 Chrome Web Store 展示文案
 
@@ -61,8 +63,9 @@ chatgpt-analytics/
 ├── entrypoints/
 │   ├── analytics-interceptor.content.ts # 页面主世界 fetch/XHR 响应监听器
 │   ├── stats.content/                   # Codex Analytics 页面 Content Script
-│   │   ├── index.ts                     # Shadow DOM UI 挂载
-│   │   ├── App.vue                      # 面板状态、布局和统计明细表格
+│   │   ├── index.ts                     # Shadow DOM UI 生命周期与挂载
+│   │   ├── mount-target.ts              # 分析页路由判定与可见锚点查找
+│   │   ├── App.vue                      # 面板状态、布局、统计明细表格和 CSV 导出
 │   │   ├── chart-options.ts             # ECharts 配置构造
 │   │   └── theme.ts                     # 面板主题配色
 │   └── popup/                           # 扩展 Popup

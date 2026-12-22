@@ -39,6 +39,8 @@ When you open [ChatGPT Codex Analytics](https://chatgpt.com/settings/usage?tab=a
 - The aggregation period follows the official Analytics page: **day / week / month**
 - Summary cards for user activity days, turns, thread activity, credits, total tokens, and date range
 - The enhanced panel can be collapsed and updates after the official page receives new data
+- Export the current usage details table as a CSV file
+- Mounts only on the official analytics tab (`?tab=analytics`), avoiding the home page and other settings pages
 - Dark and light theme support
 - Standard WebExtension i18n with English and Simplified Chinese catalogs; the browser extension locale selects the UI and Chrome Web Store listing text
 
@@ -61,8 +63,9 @@ chatgpt-analytics/
 ├── entrypoints/
 │   ├── analytics-interceptor.content.ts # Main-world fetch/XHR response observer
 │   ├── stats.content/                   # Content script for the Codex Analytics page
-│   │   ├── index.ts                     # Shadow DOM UI mounting
-│   │   ├── App.vue                      # Panel state, layout, and usage details table
+│   │   ├── index.ts                     # Shadow DOM UI lifecycle and mounting
+│   │   ├── mount-target.ts              # Analytics route check and visible anchor lookup
+│   │   ├── App.vue                      # Panel state, layout, usage details table, and CSV export
 │   │   ├── chart-options.ts             # ECharts option builders
 │   │   └── theme.ts                     # Panel theme colors
 │   └── popup/                           # Extension popup

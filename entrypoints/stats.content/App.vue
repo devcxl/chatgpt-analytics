@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { ChartNoAxesColumn, ChevronDown, ChevronUp, Loader2 } from '@lucide/vue';
+import { ChartNoAxesColumn, ChevronDown, ChevronUp, Download, Loader2 } from '@lucide/vue';
 import * as echarts from 'echarts/core';
 import type { ECharts, EChartsCoreOption as EChartsOption } from 'echarts/core';
 import { BarChart, LineChart, PieChart } from 'echarts/charts';
@@ -168,6 +168,53 @@ function togglePanel() {
   } else if (window.location.hash === '#chatgpt-analytics') {
     history.replaceState(null, '', `${location.pathname}${location.search}`);
   }
+}
+
+function csvCell(value: string | number): string {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function exportCsv() {
+  const data = state.data;
+  if (!data) return;
+
+  const headers = [
+    t('group'),
+    t('users'),
+    t('threads'),
+    t('turns'),
+    t('credits'),
+    t('totalTokens'),
+    t('cachedInput'),
+    t('uncachedInput'),
+    t('output'),
+  ];
+  const rows = tableRows.value.map((row) => [
+    labelForGroup(state.groupBy, row.date),
+    row.users,
+    row.threads,
+    row.turns,
+    row.credits,
+    row.totalTokens,
+    row.cachedInput,
+    row.uncachedInput,
+    row.output,
+  ]);
+  const csv = [headers, ...rows]
+    .map((row) => row.map(csvCell).join(','))
+    .join('\r\n');
+
+  const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const range = data.summary.range ? `-${data.summary.range.replace(/\s*~\s*/g, '_to_')}` : '';
+  link.href = url;
+  link.download = `chatgpt-analytics-${state.groupBy}${range}.csv`.replace(/[\\/:*?"<>|]/g, '-');
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 watch(
@@ -577,6 +624,17 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <div class="header-actions" @click.stop>
+          <button
+            v-if="state.data && !state.loading"
+            class="header-toggle-btn"
+            type="button"
+            :title="t('exportCsv')"
+            :aria-label="t('exportCsv')"
+            @click="exportCsv"
+          >
+            <Download :size="14" :stroke-width="2" aria-hidden="true" />
+            <span>{{ t('exportCsv') }}</span>
+          </button>
           <button
             class="header-toggle-btn"
             type="button"
