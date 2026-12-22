@@ -42,7 +42,7 @@ jobs:
           echo "Release $RELEASE_TAG has no published release, continuing"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ env.RELEASE_TAG }}
